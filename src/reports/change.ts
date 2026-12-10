@@ -14,6 +14,10 @@ function token(row:Body["references"][number]) {
   return row.file+"/"+row.from+"/"+row.sha;
 }
 
+function calibrationToken(row:Body["calibrations"][number]) {
+  return row.station+"/"+row.clock+"/"+row.name+"/"+row.revision+"/"+row.origin.file+"/"+row.origin.from;
+}
+
 export function compare(before:unknown,after:unknown) {
   const {body:old}=opened(before);
   const {body:newer}=opened(after);
@@ -24,6 +28,8 @@ export function compare(before:unknown,after:unknown) {
   const ids=[...new Set([...old.stations,...newer.stations].map(row=>row.station))].sort(lex);
   const oldTokens=new Set(old.references.map(token));
   const newTokens=new Set(newer.references.map(token));
+  const oldCalibrations=new Set(old.calibrations.map(calibrationToken));
+  const newCalibrations=new Set(newer.calibrations.map(calibrationToken));
   return {
     event:old.rules.event,
     old:{label:old.label,cutoff:old.request.cutoff},
@@ -33,6 +39,10 @@ export function compare(before:unknown,after:unknown) {
     evidence:{
       entered:newer.references.filter(row=>!oldTokens.has(token(row))),
       left:old.references.filter(row=>!newTokens.has(token(row))),
+    },
+    calibrations:{
+      entered:newer.calibrations.filter(row=>!oldCalibrations.has(calibrationToken(row))),
+      left:old.calibrations.filter(row=>!newCalibrations.has(calibrationToken(row))),
     },
     stations:ids.map(id=>{
       const a=schedule(old,id),b=schedule(newer,id);

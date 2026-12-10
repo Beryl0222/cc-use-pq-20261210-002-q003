@@ -1,6 +1,6 @@
 import { lex,unique } from "./fields.js";
 import type { Bundle,Document,Evidence } from "../wire/bundles.js";
-import { parseEntry,subject,type Exercise,type Located,type Review } from "./entries.js";
+import { parseEntry,subject,type Calibration,type Exercise,type Located,type Review } from "./entries.js";
 import type { Publisher,Rules } from "./policy.js";
 
 export interface Disposition {
@@ -78,8 +78,15 @@ function permitted(row:Located,rules:Rules,issuer:Publisher) {
     if (!assigned || assigned.observer!==issuer.id || issuer.role!=="observer") {
       return "publisher cannot file that trial";
     }
-  } else if ((row.kind==="review" || row.type==="review") && issuer.role!=="reviewer") {
-    return "not a review publisher";
+  } else if (row.kind==="calibration") {
+    // Any observer with scope on the station may calibrate its clocks; two such
+    // observers then have equal entitlement and their filed ranges must agree.
+    const known=place.channels.some(channel=>channel.clock===row.clock);
+    if (!known || issuer.role!=="observer") return "publisher cannot calibrate that clock";
+  } else if (row.kind==="review" || (row.kind==="cancel" && row.type==="review")) {
+    if (issuer.role!=="reviewer") return "not a review publisher";
+  } else if (row.kind==="cancel" && row.type==="calibration") {
+    if (issuer.role!=="observer") return "not a calibration publisher";
   } else if (row.kind==="cancel" && row.type==="trial" && issuer.role!=="observer") {
     return "not a trial publisher";
   }
@@ -150,11 +157,15 @@ class History {
   open() {
     const trials:Located<Exercise>[]=[];
     const evaluations:Located<Review>[]=[];
-    for (const {live} of this.current.values()) {
-      if (live?.kind==="trial") trials.push(live);
-      if (live?.kind==="review") evaluations.push(live);
+    const calibrations:Located<Calibration>[]=[];
+    const live=new Map<string,Located>();
+    for (const [ref,{live:row}] of this.current) {
+      if (row) live.set(ref,row);
+      if (row?.kind==="trial") trials.push(row);
+      if (row?.kind==="review") evaluations.push(row);
+      if (row?.kind==="calibration") calibrations.push(row);
     }
-    return {trials,evaluations};
+    return {trials,evaluations,calibrations,live};
   }
 }
 

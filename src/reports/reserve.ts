@@ -19,13 +19,20 @@ function teams(view:Inspection) {
 
 function relevant(view:Inspection,station:Station,span:Window) {
   return view.audit.decisions.filter(row=>row.row.station===station.id &&
-    row.status==="eligible" && overlap(row.row,span));
+    row.status==="eligible" && row.placements.some(placed=>overlap(placed,span)));
+}
+
+function boundOf(entry:Decision,span:Window) {
+  const placed=entry.placements.find(row=>overlap(row,span));
+  if (!placed) return null;
+  return overlap(placed,span);
 }
 
 function bounds(entries:Decision[],span:Window) {
   const marks=new Set([span.start,span.end]);
   for (const entry of entries) {
-    const clipped=overlap(entry.row,span)!;
+    const clipped=boundOf(entry,span);
+    if (!clipped) continue;
     marks.add(clipped.start);
     marks.add(clipped.end);
   }
@@ -52,8 +59,8 @@ function inspectStation(view:Inspection,station:Station,span:Window) {
   const segments:Detail[]=[];
   for (let i=1;i<points.length;i++) {
     const start=points[i-1],end=points[i];
-    const available=new Set(rows.filter(row=>row.row.start<=start&&row.row.end>=end)
-      .map(row=>row.row.channel));
+    const available=new Set(rows.filter(row=>row.placements.some(placed=>
+      placed.start<=start && placed.end>=end)).map(row=>row.row.channel));
     const choices=countChoices(station,available,publishers);
     const noOptionAfterLoss=[...available].filter(lane=>
       choices.length>0 && choices.every(row=>row.lanes.includes(lane))).sort(lex);

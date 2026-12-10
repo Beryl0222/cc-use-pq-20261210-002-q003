@@ -21,10 +21,9 @@ export function table(view:Inspection) {
     const channels=summary.channels.map(channel=>{
       const recorded=view.audit.decisions.filter(decision=>decision.row.channel===channel.id &&
         decision.row.station===row.station && decision.status==="eligible")
-        .flatMap(decision=>{
-          const result=overlap(decision.row,scope);
-          return result?[result]:[];
-        });
+        .flatMap(decision=>decision.placements
+          .map(placed=>overlap(placed,scope))
+          .filter((result):result is Window=>result!==null));
       return {channel:channel.id,approvedWidth:width(recorded),selectedWidth:width(proof.get(channel.id)??[])};
     });
     return {station:row.station,coverage,uncovered:total-coverage,channels:channels.sort((a,b)=>lex(a.channel,b.channel))};

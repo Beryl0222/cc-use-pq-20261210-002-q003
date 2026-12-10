@@ -23,6 +23,19 @@ export function int(value: unknown,name: string,min=0,max=1_000_000): number {
   return number;
 }
 
+export function signed(value: unknown,name: string,min=-1_000_000,max=1_000_000): number {
+  const number = typeof value==="string" && /^-?(0|[1-9][0-9]{0,8})$/.test(value) ? Number(value) : value;
+  if (typeof number!=="number" || !Number.isSafeInteger(number) || number<min || number>max) {
+    throw new Error(name+" out of bounds");
+  }
+  return number;
+}
+
+export function optionalText(value: unknown,name: string,max=160): string {
+  if (value==="") return "";
+  return valueText(value,name,max);
+}
+
 export function valueText(value: unknown,name: string,max=160): string {
   if (typeof value!=="string" || !value.trim() || Buffer.byteLength(value)>max || value.includes("\0")) {
     throw new Error(name+" requires bounded text");

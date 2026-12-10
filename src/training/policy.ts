@@ -2,7 +2,7 @@ import { id,int,lex,many,obj,only,unique,valueText } from "./fields.js";
 
 export interface Window { start:number; end:number }
 export interface Publisher { id:string; role:"observer"|"reviewer"; team:string; stations:string[] }
-export interface Channel { id:string; household:string; observer:string }
+export interface Channel { id:string; household:string; observer:string; clock?:string }
 export interface Station {
   id:string;
   label:string;
@@ -28,9 +28,10 @@ export function readRules(input:unknown):Rules {
     only(station,["id","label","channels"],"station");
     const channels=many(station.channels,"channels",2,12,raw=>{
       const channel=obj(raw,"channel");
-      only(channel,["id","household","observer"],"channel");
+      only(channel,["id","household","observer","clock"],"channel");
       return {id:id(channel.id,"channel"),household:id(channel.household,"shared supply set"),
-        observer:id(channel.observer,"observer")};
+        observer:id(channel.observer,"observer"),
+        ...(channel.clock===undefined||channel.clock===null?{}:{clock:id(channel.clock,"channel clock")})};
     });
     unique(channels.map(row=>row.id),"station channel");
     return {id:id(station.id,"station"),label:valueText(station.label,"label"),

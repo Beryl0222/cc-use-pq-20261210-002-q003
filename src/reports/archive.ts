@@ -1,10 +1,25 @@
 import type { Document,Evidence } from "../wire/bundles.js";
 import { digest } from "../wire/notation.js";
-import { id,int,lex,many,obj,only,sha,unique } from "../training/fields.js";
+import { id,int,lex,many,obj,only,sha,signed,unique,valueText } from "../training/fields.js";
 import { readRules } from "../training/policy.js";
-import { inspect,origins,request,type Inspection } from "./inspect.js";
+import { inspect,originsDetailed,request,type Inspection } from "./inspect.js";
 
 interface BundleProof { file:string; code:string; from:number; to:number; sha:string }
+
+/** The calibration actually consulted for a selected pair. Keeping it lets a
+ *  later report recompute the old result even after newer calibrations arrive. */
+export interface CalibrationProof {
+  station:string;
+  clock:string;
+  name:string;
+  revision:number;
+  validFrom:number;
+  validTo:number;
+  low:number;
+  high:number;
+  receipt:number;
+  origin:Evidence;
+}
 
 export interface Body {
   schema:1;
@@ -12,8 +27,10 @@ export interface Body {
   rules:Inspection["rules"];
   request:Inspection["asked"];
   line:Inspection["overall"];
-  stations:{station:string;pairs:{start:number;end:number;channels:string[];trials:string[]}[]}[];
+  stations:{station:string;pairs:{start:number;end:number;channels:string[];trials:string[];
+    startRange:{start:number;end:number};endRange:{start:number;end:number}}[]}[];
   references:Evidence[];
+  calibrations:CalibrationProof[];
   bundles:BundleProof[];
 }
 export interface Archive { body:Body; checksum:string }
@@ -51,12 +68,18 @@ export function issue(view:Inspection,input:unknown):Archive {
   const label=id(input,"archive label");
   const best=view.overall.best;
   if (!best) throw new Error("no qualifying continuous period");
-  const references=origins(view);
+  const {references,calibrations}=originsDetailed(view);
   const body:Body={schema:1,label,rules:view.rules,request:view.asked,line:view.overall,
     stations:view.stations.map(row=>({station:row.station,pairs:row.pairs
       .filter(v=>v.end>best.start && v.start<best.end)
-      .map(v=>({start:Math.max(v.start,best.start),end:Math.min(v.end,best.end),channels:[v.left,v.right],trials:v.trials}))})),
-    references,bundles:bundlesFor(view,references)};
+      .map(v=>({start:Math.max(v.start,best.start),end:Math.min(v.end,best.end),
+        channels:[v.left,v.right],trials:v.trials,
+        startRange:{start:v.startRange.start,end:v.startRange.end},
+        endRange:{start:v.endRange.start,end:v.endRange.end}}))})),
+    references,calibrations:calibrations.map(row=>({station:row.station,clock:row.clock,name:row.name,
+      revision:row.revision,validFrom:row.validFrom,validTo:row.validTo,low:row.low,high:row.high,
+      receipt:row.receipt,origin:row.origin})),
+    bundles:bundlesFor(view,[...references,...calibrations.map(row=>row.origin)])};
   return {body,checksum:digest(ordered(body))};
 }
 
@@ -83,6 +106,23 @@ function validateReferences(body:Record<string,unknown>) {
     };
   });
   unique(reference.map(row=>row.file+"/"+row.from),"archive reference");
+  const calibration=many(body.calibrations,"archive calibrations",0,48000,raw=>{
+    const row=obj(raw,"archive calibration");
+    only(row,["station","clock","name","revision","validFrom","validTo","low","high","receipt","origin"],
+      "archive calibration");
+    const origin=obj(row.origin,"calibration origin");
+    only(origin,["file","publisher","bundle","from","to","sha"],"calibration origin");
+    return {station:id(row.station,"calibration station"),clock:id(row.clock,"calibration clock"),
+      name:id(row.name,"calibration name"),revision:int(row.revision,"calibration revision",1,99999),
+      validFrom:int(row.validFrom,"calibration validity start",0,999999),
+      validTo:int(row.validTo,"calibration validity end",1,1_000_000),
+      low:signed(row.low,"calibration earliest offset"),high:signed(row.high,"calibration latest offset"),
+      receipt:int(row.receipt,"calibration receipt",0,999999),
+      origin:{file:id(origin.file,"calibration file"),publisher:id(origin.publisher,"calibration publisher"),
+        bundle:id(origin.bundle,"calibration bundle"),...bounds(origin,"calibration origin"),
+        sha:sha(origin.sha,"calibration checksum")}};
+  });
+  unique(calibration.map(row=>row.station+"/"+row.clock+"/"+row.name+"/"+row.revision),"archive calibration");
   const matching=new Map<string,typeof bundles>();
   for (const row of bundles) {
     const key=row.file+"/"+row.code;
@@ -90,7 +130,7 @@ function validateReferences(body:Record<string,unknown>) {
     group.push(row);
     matching.set(key,group);
   }
-  for (const row of reference) {
+  for (const row of [...reference,...calibration.map(item=>item.origin)]) {
     const group=matching.get(row.file+"/"+row.bundle)??[];
     if (!group.some(item=>item.from<row.from && item.to>row.to)) {
       throw new Error("archive reference is outside its bundle");
@@ -102,9 +142,9 @@ export function opened(raw:unknown):Archive {
   const data=obj(raw,"archive");
   only(data,["body","checksum"],"archive");
   const body=obj(data.body,"body");
-  only(body,["schema","label","rules","request","line","stations","references","bundles"],"body");
-  if (body.schema!==1 || !Array.isArray(body.references) || !Array.isArray(body.bundles) ||
-    !Array.isArray(body.stations)) throw new Error("invalid archive schema");
+  only(body,["schema","label","rules","request","line","stations","references","calibrations","bundles"],"body");
+  if (body.schema!==1 || !Array.isArray(body.references) || !Array.isArray(body.calibrations) ||
+    !Array.isArray(body.bundles) || !Array.isArray(body.stations)) throw new Error("invalid archive schema");
   id(body.label,"archive label");
   readRules(body.rules);
   request(body.request);
@@ -137,13 +177,29 @@ function firstDiff(left:unknown,right:unknown,path:string):string|null {
   return path;
 }
 
+/** Re-open an archive against the original files. The calibrations recorded in
+ *  the archive are pinned, so a later conflicting calibration cannot rewrite an
+ *  already issued report. */
 export function verify(value:unknown, files:Document[]) {
   const old=opened(value);
-  const current=inspect(old.body.rules,files,old.body.request);
+  const pinned=old.body.calibrations.map(row=>({name:row.name,revision:row.revision,
+    station:row.station,clock:row.clock,validFrom:row.validFrom,validTo:row.validTo,
+    low:row.low,high:row.high,receipt:row.receipt,origin:row.origin}));
+  const current=inspect(old.body.rules,files,old.body.request,pinned);
   if (!current.overall.best) return {verified:false,field:"body.line.best",issue:old.body.label,current:null};
   const rebuild=issue(current,old.body.label);
   const field=firstDiff(old.body,rebuild.body,"body");
   return {verified:field===null&&rebuild.checksum===old.checksum,field,issue:old.body.label,current:rebuild.checksum};
+}
+
+function locate(archive:Archive,original:Document|undefined,reference:Evidence) {
+  const expected=archive.body.bundles.find(row=>row.file===reference.file &&
+    row.from<reference.from && row.to>reference.to && row.code===reference.bundle);
+  const bundle=original?.bundles.find(row=>row.accepted && row.from===expected?.from &&
+    row.to===expected?.to && row.hash===expected?.sha);
+  return bundle?.lines.find(item=>item.evidence.from===reference.from &&
+    item.evidence.to===reference.to && item.evidence.sha===reference.sha &&
+    item.evidence.publisher===reference.publisher);
 }
 
 export function cited(value:unknown,files:Document[],received:unknown) {
@@ -151,16 +207,20 @@ export function cited(value:unknown,files:Document[],received:unknown) {
   const archive=opened(value);
   const proof=[];
   for (const reference of archive.body.references) {
-    const original=files.find(row=>row.label===reference.file);
-    const expected=archive.body.bundles.find(row=>row.file===reference.file &&
-      row.from<reference.from && row.to>reference.to && row.code===reference.bundle);
-    const bundle=original?.bundles.find(row=>row.accepted && row.from===expected?.from &&
-      row.to===expected?.to && row.hash===expected?.sha);
-    const record=bundle?.lines.find(item=>item.evidence.from===reference.from &&
-      item.evidence.to===reference.to && item.evidence.sha===reference.sha &&
-      item.evidence.publisher===reference.publisher);
+    const record=locate(archive,files.find(row=>row.label===reference.file),reference);
     if (!record) throw new Error("archived reference cannot be checked");
     if (record.fields[1]===name) proof.push(record);
   }
   return proof;
+}
+
+/** The exact calibration rows the archive relied on, resolved from the original
+ *  files by the offsets and digests recorded at issue time. */
+export function calibrationProofs(value:unknown,files:Document[]) {
+  const archive=opened(value);
+  return archive.body.calibrations.map(row=>{
+    const record=locate(archive,files.find(item=>item.label===row.origin.file),row.origin);
+    if (!record) throw new Error("archived calibration cannot be checked");
+    return {...row,line:record};
+  });
 }

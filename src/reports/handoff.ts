@@ -12,6 +12,10 @@ function trialSummary(entry:Decision) {
     receipt:row.minute,
     from:row.start,
     to:row.end,
+    clock:entry.clock,
+    ...(entry.clock?{certain:entry.placements.map(placed=>({start:placed.start,end:placed.end})),
+      possible:entry.placements.map(placed=>({start:placed.possible.start,end:placed.possible.end}))}:{}),
+    ...(entry.note?{note:entry.note}:{}),
     state:entry.status,
     provenance:row.origin,
   };

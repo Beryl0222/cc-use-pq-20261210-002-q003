@@ -1,9 +1,9 @@
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { load,publish,readJSON } from "./wire/files.js";
-import { cited,issue,verify } from "./reports/archive.js";
+import { cited,calibrationProofs,issue,verify } from "./reports/archive.js";
 import { compare } from "./reports/change.js";
-import { inspect,preview,stationStatus,trace } from "./reports/inspect.js";
+import { clocks,inspect,preview,stationStatus,trace } from "./reports/inspect.js";
 import { reserves } from "./reports/reserve.js";
 import { calendar } from "./reports/calendar.js";
 import { queue,receipt } from "./reports/handoff.js";
@@ -16,9 +16,10 @@ const schema={
   cutoff:{type:"string"},name:{type:"string"},width:{type:"string",default:"65536"},
   applications:{type:"string"},publisher:{type:"string"},reviewer:{type:"string"},
   station:{type:"string"},ref:{type:"string"},archive:{type:"string"},prior:{type:"string"},out:{type:"string"},
+  clock:{type:"string"},
 } as const;
 type Choices=Partial<Record<keyof typeof schema,string>>;
-const operations=["preview","station","trace","issue","verify","original","compare","reserves","queue","receipt","calendar","continuity","table"];
+const operations=["preview","station","trace","issue","verify","original","clocked","compare","reserves","queue","receipt","calendar","continuity","table","clocks"];
 
 function required(args:Choices,key:keyof Choices) {
   const value=args[key];
@@ -44,6 +45,10 @@ export async function start(input:string[]) {
     print(result);
     return result.length ? 0:3;
   }
+  if (operation==="clocked") {
+    print(calibrationProofs(await readJSON(required(values,"archive")),sources));
+    return 0;
+  }
   if (operation==="verify") {
     const result=verify(await readJSON(required(values,"archive")),sources);
     print(result);
@@ -62,6 +67,10 @@ export async function start(input:string[]) {
   }
   if (operation==="trace") {
     print(trace(view,required(values,"station"),required(values,"ref")));
+    return 0;
+  }
+  if (operation==="clocks") {
+    print(clocks(view,required(values,"station"),values.clock));
     return 0;
   }
   if (operation==="reserves") {
