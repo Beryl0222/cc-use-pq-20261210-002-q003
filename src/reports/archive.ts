@@ -2,7 +2,7 @@ import type { Document,Evidence } from "../wire/bundles.js";
 import { digest } from "../wire/notation.js";
 import { id,int,lex,many,obj,only,sha,unique } from "../training/fields.js";
 import { readRules } from "../training/policy.js";
-import { inspect,origins,request,type Inspection } from "./inspect.js";
+import { calibrationOrigins,inspect,origins,request,type Inspection } from "./inspect.js";
 
 interface BundleProof { file:string; code:string; from:number; to:number; sha:string }
 
@@ -14,6 +14,7 @@ export interface Body {
   line:Inspection["overall"];
   stations:{station:string;pairs:{start:number;end:number;channels:string[];trials:string[]}[]}[];
   references:Evidence[];
+  calibrations:Evidence[];
   bundles:BundleProof[];
 }
 export interface Archive { body:Body; checksum:string }
@@ -52,11 +53,13 @@ export function issue(view:Inspection,input:unknown):Archive {
   const best=view.overall.best;
   if (!best) throw new Error("no qualifying continuous period");
   const references=origins(view);
+  const calibrations=calibrationOrigins(view);
   const body:Body={schema:1,label,rules:view.rules,request:view.asked,line:view.overall,
     stations:view.stations.map(row=>({station:row.station,pairs:row.pairs
       .filter(v=>v.end>best.start && v.start<best.end)
       .map(v=>({start:Math.max(v.start,best.start),end:Math.min(v.end,best.end),channels:[v.left,v.right],trials:v.trials}))})),
-    references,bundles:bundlesFor(view,references)};
+    references,calibrations,
+    bundles:bundlesFor(view,[...references,...calibrations])};
   return {body,checksum:digest(ordered(body))};
 }
 
@@ -74,15 +77,17 @@ function validateReferences(body:Record<string,unknown>) {
       sha:sha(row.sha,"bundle checksum")};
   });
   unique(bundles.map(row=>row.file+"/"+row.from),"archive bundle");
-  const reference=many(body.references,"archive references",1,400000,raw=>{
-    const row=obj(raw,"archive reference");
-    only(row,["file","publisher","bundle","from","to","sha"],"archive reference");
+  const readEvidence=(field:string,min:number)=>many(body[field],field,min,400000,raw=>{
+    const row=obj(raw,"archive evidence");
+    only(row,["file","publisher","bundle","from","to","sha"],"archive evidence");
     return {
       file:id(row.file,"file"),publisher:id(row.publisher,"publisher"),bundle:id(row.bundle,"bundle"),
-      ...bounds(row,"reference"),sha:sha(row.sha,"reference checksum"),
+      ...bounds(row,"evidence"),sha:sha(row.sha,"evidence checksum"),
     };
   });
-  unique(reference.map(row=>row.file+"/"+row.from),"archive reference");
+  const reference=readEvidence("references",1);
+  const calibrations=body.calibrations===undefined?[]:readEvidence("calibrations",0);
+  unique([...reference,...calibrations].map(row=>row.file+"/"+row.from),"archive reference");
   const matching=new Map<string,typeof bundles>();
   for (const row of bundles) {
     const key=row.file+"/"+row.code;
@@ -90,7 +95,7 @@ function validateReferences(body:Record<string,unknown>) {
     group.push(row);
     matching.set(key,group);
   }
-  for (const row of reference) {
+  for (const row of [...reference,...calibrations]) {
     const group=matching.get(row.file+"/"+row.bundle)??[];
     if (!group.some(item=>item.from<row.from && item.to>row.to)) {
       throw new Error("archive reference is outside its bundle");
@@ -102,16 +107,18 @@ export function opened(raw:unknown):Archive {
   const data=obj(raw,"archive");
   only(data,["body","checksum"],"archive");
   const body=obj(data.body,"body");
-  only(body,["schema","label","rules","request","line","stations","references","bundles"],"body");
+  only(body,["schema","label","rules","request","line","stations","references","calibrations","bundles"],"body");
   if (body.schema!==1 || !Array.isArray(body.references) || !Array.isArray(body.bundles) ||
-    !Array.isArray(body.stations)) throw new Error("invalid archive schema");
+    !Array.isArray(body.stations) ||
+    (body.calibrations!==undefined && !Array.isArray(body.calibrations))) throw new Error("invalid archive schema");
   id(body.label,"archive label");
   readRules(body.rules);
   request(body.request);
   validateReferences(body);
   const checksum=sha(data.checksum,"archive checksum");
   if (checksum!==digest(ordered(body))) throw new Error("archive changed");
-  return {body:body as unknown as Body,checksum};
+  return {body:{...(body as unknown as Body),
+    calibrations:(body.calibrations??[]) as Body["calibrations"]},checksum};
 }
 
 function firstDiff(left:unknown,right:unknown,path:string):string|null {
@@ -150,7 +157,7 @@ export function cited(value:unknown,files:Document[],received:unknown) {
   const name=id(received,"record name");
   const archive=opened(value);
   const proof=[];
-  for (const reference of archive.body.references) {
+  for (const reference of [...archive.body.references,...archive.body.calibrations]) {
     const original=files.find(row=>row.label===reference.file);
     const expected=archive.body.bundles.find(row=>row.file===reference.file &&
       row.from<reference.from && row.to>reference.to && row.code===reference.bundle);

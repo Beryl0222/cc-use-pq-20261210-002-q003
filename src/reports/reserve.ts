@@ -1,4 +1,4 @@
-import type { Decision } from "../training/approval.js";
+import type { CalibratedDecision } from "../training/calibrate.js";
 import { lex } from "../training/fields.js";
 import { joinWindows,overlap,type Station,type Window } from "../training/policy.js";
 import type { Inspection } from "./inspect.js";
@@ -18,16 +18,18 @@ function teams(view:Inspection) {
 }
 
 function relevant(view:Inspection,station:Station,span:Window) {
-  return view.audit.decisions.filter(row=>row.row.station===station.id &&
-    row.status==="eligible" && overlap(row.row,span));
+  return view.calibration.calibrated.filter(row=>row.station===station.id &&
+    row.decision.status==="eligible" && row.certain!==null && overlap(row.certain,span));
 }
 
-function bounds(entries:Decision[],span:Window) {
+function bounds(entries:CalibratedDecision[],span:Window) {
   const marks=new Set([span.start,span.end]);
   for (const entry of entries) {
-    const clipped=overlap(entry.row,span)!;
-    marks.add(clipped.start);
-    marks.add(clipped.end);
+    const clipped=overlap(entry.certain!,span);
+    if (clipped) {
+      marks.add(clipped.start);
+      marks.add(clipped.end);
+    }
   }
   return [...marks].sort((a,b)=>a-b);
 }
@@ -52,8 +54,8 @@ function inspectStation(view:Inspection,station:Station,span:Window) {
   const segments:Detail[]=[];
   for (let i=1;i<points.length;i++) {
     const start=points[i-1],end=points[i];
-    const available=new Set(rows.filter(row=>row.row.start<=start&&row.row.end>=end)
-      .map(row=>row.row.channel));
+    const available=new Set(rows.filter(row=>row.certain!.start<=start&&row.certain!.end>=end)
+      .map(row=>row.channel));
     const choices=countChoices(station,available,publishers);
     const noOptionAfterLoss=[...available].filter(lane=>
       choices.length>0 && choices.every(row=>row.lanes.includes(lane))).sort(lex);

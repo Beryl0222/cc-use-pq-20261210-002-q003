@@ -3,17 +3,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decode,pack } from "../src/wire/bundles.js";
 import { digest,render } from "../src/wire/notation.js";
+import type { Rules } from "../src/training/policy.js";
 
-export const rule={
+export const rule:Rules={
   event:"PaperTrack",
   requiredDuration:10,
   stations:[
-    {id:"Hill",label:"纸山台",channels:[
+    {id:"Hill",label:"纸山台",clock:null,channels:[
       {id:"H1",household:"Red",observer:"East"},
       {id:"H2",household:"Blue",observer:"North"},
       {id:"H3",household:"Green",observer:"South"},
     ]},
-    {id:"River",label:"纸桥台",channels:[
+    {id:"River",label:"纸桥台",clock:null,channels:[
       {id:"R1",household:"Red",observer:"East"},
       {id:"R2",household:"Green",observer:"South"},
       {id:"R3",household:"Green",observer:"North"},
@@ -28,6 +29,24 @@ export const rule={
   ],
 };
 export const query={start:0,end:50,cutoff:25};
+
+export function clockedRule() {
+  const copy=structuredClone(rule);
+  copy.stations[0].clock="HillChrono";
+  copy.stations[1].clock="RiverChrono";
+  return copy;
+}
+
+export function rate(name:string,station:string,clock:string,
+  localStart:number,localEnd:number,unifiedStart:number,unifiedEnd:number,
+  drift=0,revision=1) {
+  return ["RATE",name,String(revision),station,clock,
+    String(localStart),String(localEnd),String(unifiedStart),String(unifiedEnd),String(drift)];
+}
+
+export function rateCancel(name:string,station:string,revision=2) {
+  return ["CANCEL",name,String(revision),station,"rate","钟表校对撤回"];
+}
 
 export function run(name:string,place:string,channel:string,start:number,end:number,revision=1,outcome="pass",
   note='跨区\\接力 | 四号😀\n新行') {

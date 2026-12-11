@@ -1,11 +1,12 @@
 import type { Decision } from "./approval.js";
+import type { CalibratedDecision } from "./calibrate.js";
 import { lex } from "./fields.js";
 import { gaps,joinWindows,overlap,type Channel,type Rules,type Station,type Window } from "./policy.js";
 
 interface Candidate {
   channel:Channel;
   team:string;
-  trial:Decision;
+  trial:CalibratedDecision;
 }
 export interface Pair extends Window {
   left:string;
@@ -15,21 +16,25 @@ export interface Pair extends Window {
 }
 export interface StationView {
   station:string;
+  clock:string|null;
+  calibration:"identity"|"calibrated";
   intervals:Window[];
   pairs:Pair[];
   missing:Window[];
   limited:{channel:string;eligible:number}[];
+  uncertain:{name:string;channel:string;local:Window;possible:Window|null}[];
 }
 
-function usableAt(row:Decision,slot:Window) {
-  return row.status==="eligible" && row.row.start<=slot.start && row.row.end>=slot.end;
+function usableAt(row:CalibratedDecision,slot:Window) {
+  return row.decision.status==="eligible" && row.certain!==null &&
+    row.certain.start<=slot.start && row.certain.end>=slot.end;
 }
 
-function candidates(station:Station,rows:Decision[],slot:Window,team:ReadonlyMap<string,string>): Candidate[] {
+function candidates(station:Station,rows:CalibratedDecision[],slot:Window,team:ReadonlyMap<string,string>): Candidate[] {
   const eligible=rows.filter(row=>usableAt(row,slot));
   const result:Candidate[]=[];
   for (const channel of station.channels) {
-    const trials=eligible.filter(row=>row.row.channel===channel.id);
+    const trials=eligible.filter(row=>row.channel===channel.id);
     if (trials.length) result.push({channel,trial:trials[0],team:team.get(channel.observer)!});
   }
   return result;
@@ -40,7 +45,7 @@ function chosenPair(inputs:Candidate[],span:Window):Pair|null {
     for (const b of inputs.slice(index+1)) {
       if (a.channel.household===b.channel.household || a.team===b.team) continue;
       return {...span,left:a.channel.id,right:b.channel.id,
-        trials:[a.trial.row.name,b.trial.row.name],proofs:[a.trial,b.trial]};
+        trials:[a.trial.name,b.trial.name],proofs:[a.trial.decision,b.trial.decision]};
     }
   }
   return null;
@@ -51,29 +56,35 @@ function touching(a:Pair,b:Pair) {
     a.trials[0]===b.trials[0] && a.trials[1]===b.trials[1];
 }
 
-export function stationCoverage(rules:Rules,station:Station,decisions:Decision[],span:Window):StationView {
-  const relevant=decisions.filter(row=>row.row.station===station.id && overlap(row.row,span));
-  const eligible=relevant.filter(row=>row.status==="eligible");
+export function stationCoverage(rules:Rules,station:Station,rows:CalibratedDecision[],span:Window):StationView {
+  const eligible=rows.filter(row=>row.station===station.id && row.decision.status==="eligible");
+  const certain=eligible.filter(row=>row.certain!==null);
+  const uncertain=eligible.filter(row=>row.certain===null)
+    .map(row=>({name:row.name,channel:row.channel,local:row.local,possible:row.possible}));
   const team=new Map(rules.publishers.map(row=>[row.id,row.team]));
   const edges=new Set([span.start,span.end]);
-  for (const item of eligible) {
-    const clipped=overlap(item.row,span)!;
-    edges.add(clipped.start);
-    edges.add(clipped.end);
+  for (const item of certain) {
+    const clipped=overlap(item.certain!,span);
+    if (clipped) {
+      edges.add(clipped.start);
+      edges.add(clipped.end);
+    }
   }
   const marks=[...edges].sort((a,b)=>a-b);
   const pairs:Pair[]=[];
   for (let n=1;n<marks.length;n++) {
     const slot={start:marks[n-1],end:marks[n]};
-    const pick=chosenPair(candidates(station,eligible,slot,team),slot);
+    const pick=chosenPair(candidates(station,certain,slot,team),slot);
     if (!pick) continue;
     const recent=pairs.at(-1);
     if (recent && touching(recent,pick)) recent.end=pick.end;
     else pairs.push(pick);
   }
   const intervals=joinWindows(pairs.map(({start,end})=>({start,end})));
-  return {station:station.id,intervals,pairs,missing:gaps(span,intervals),
-    limited:station.channels.map(row=>({channel:row.id,eligible:eligible.filter(x=>x.row.channel===row.id).length}))};
+  return {station:station.id,clock:station.clock,calibration:station.clock?"calibrated":"identity",
+    intervals,pairs,missing:gaps(span,intervals),
+    limited:station.channels.map(row=>({channel:row.id,
+      eligible:certain.filter(x=>x.channel===row.id).length})),uncertain};
 }
 
 function common(a:Window[],b:Window[]) {

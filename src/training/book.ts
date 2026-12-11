@@ -1,6 +1,6 @@
 import { lex,unique } from "./fields.js";
 import type { Bundle,Document,Evidence } from "../wire/bundles.js";
-import { parseEntry,subject,type Exercise,type Located,type Review } from "./entries.js";
+import { parseEntry,subject,type Calibration,type Exercise,type Located,type Review } from "./entries.js";
 import type { Publisher,Rules } from "./policy.js";
 
 export interface Disposition {
@@ -78,10 +78,18 @@ function permitted(row:Located,rules:Rules,issuer:Publisher) {
     if (!assigned || assigned.observer!==issuer.id || issuer.role!=="observer") {
       return "publisher cannot file that trial";
     }
-  } else if ((row.kind==="review" || row.type==="review") && issuer.role!=="reviewer") {
+  } else if (row.kind==="rate") {
+    if (!place.clock) return "station has no clock to calibrate";
+    if (place.clock!==row.clock) return "calibration targets another clock";
+    if (issuer.role!=="reviewer") return "not a calibration publisher";
+  } else if (row.kind==="review" && issuer.role!=="reviewer") {
+    return "not a review publisher";
+  } else if (row.kind==="cancel" && row.type==="review" && issuer.role!=="reviewer") {
     return "not a review publisher";
   } else if (row.kind==="cancel" && row.type==="trial" && issuer.role!=="observer") {
     return "not a trial publisher";
+  } else if (row.kind==="cancel" && row.type==="rate" && issuer.role!=="reviewer") {
+    return "not a calibration publisher";
   }
   return null;
 }
@@ -150,11 +158,13 @@ class History {
   open() {
     const trials:Located<Exercise>[]=[];
     const evaluations:Located<Review>[]=[];
+    const rates:Located<Calibration>[]=[];
     for (const {live} of this.current.values()) {
       if (live?.kind==="trial") trials.push(live);
       if (live?.kind==="review") evaluations.push(live);
+      if (live?.kind==="rate") rates.push(live);
     }
-    return {trials,evaluations};
+    return {trials,evaluations,rates};
   }
 }
 

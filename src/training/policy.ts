@@ -6,6 +6,7 @@ export interface Channel { id:string; household:string; observer:string }
 export interface Station {
   id:string;
   label:string;
+  clock:string|null;
   channels:Channel[];
 }
 export interface Rules {
@@ -25,7 +26,8 @@ export function readRules(input:unknown):Rules {
   only(root,["event","publishers","stations","requiredDuration"],"rules");
   const stations=many(root.stations,"stations",1,60,item=>{
     const station=obj(item,"station");
-    only(station,["id","label","channels"],"station");
+    only(station,["id","label","clock","channels"],"station");
+    const clock=station.clock===undefined||station.clock===null?null:id(station.clock,"station clock");
     const channels=many(station.channels,"channels",2,12,raw=>{
       const channel=obj(raw,"channel");
       only(channel,["id","household","observer"],"channel");
@@ -34,6 +36,7 @@ export function readRules(input:unknown):Rules {
     });
     unique(channels.map(row=>row.id),"station channel");
     return {id:id(station.id,"station"),label:valueText(station.label,"label"),
+      clock,
       channels:channels.sort((a,b)=>lex(a.id,b.id))};
   });
   unique(stations.map(row=>row.id),"station");
